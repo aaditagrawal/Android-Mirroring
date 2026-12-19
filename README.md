@@ -37,7 +37,7 @@ Screenshots of the running Mac app. No personal phone content is included.
 
 ## Download the app
 
-[Download the precompiled DMG for Apple silicon](https://github.com/aaditagrawal/Android-Mirroring/releases/download/v1.0.1/Android-Mirroring-1.0.1-arm64.dmg).
+[Download the precompiled DMG for Apple silicon](https://github.com/aaditagrawal/Android-Mirroring/releases/download/v1.1.0/Android-Mirroring-1.1.0-arm64.dmg).
 Open it and drag **Android Mirroring** into **Applications**. Install ADB for
 pairing with `brew install --cask android-platform-tools`, then open the app.
 No Xcode or Swift toolchain is needed for this download.

@@ -2,15 +2,17 @@ import AgentProtocol
 import Foundation
 
 /// Connect to the app, launching it in the background if needed.
-func connectClient() throws -> AgentClient {
+func connectClient(cancelled: () -> Bool = { false }) throws -> AgentClient {
     let c = AgentClient()
     do {
         try c.connect()
         return c
     } catch AgentError.notRunning {
+        if cancelled() { throw CancellationError() }
         launchApp()
         let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
+            if cancelled() { throw CancellationError() }
             Thread.sleep(forTimeInterval: 0.25)
             if (try? c.connect()) != nil { return c }
         }

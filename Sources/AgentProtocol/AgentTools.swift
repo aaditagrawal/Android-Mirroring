@@ -4,8 +4,13 @@ import Foundation
 public struct AgentTool {
     public let name: String
     public let description: String
+    private let properties: [String: [String: Any]]
+    private let required: [String]
+
     /// JSON Schema for the parameters (MCP inputSchema).
-    public let schema: [String: Any]
+    public var schema: [String: Any] {
+        ["type": "object", "properties": properties, "required": required, "additionalProperties": false]
+    }
 
     /// Tools that change the screen: they take `screenshot` / `settle` and, over MCP, return the
     /// settled screen by default so one call = act + observe.
@@ -20,17 +25,60 @@ public struct AgentTool {
             props["settle"] = ["type": "boolean",
                                "description": "Wait for the screen to stop changing before returning (default: same as screenshot)."]
         }
+        if props["space"] != nil {
+            props["max_dimension"] = int("Long-edge limit for screenshot coordinates. Match the screenshot's max_dimension (default 1280, 0 = full resolution).")
+        }
         self.description = description
-        self.schema = ["type": "object", "properties": props, "required": required, "additionalProperties": false]
+        self.properties = props
+        self.required = required
+    }
+
+    /// Check the catalog's schema subset before any step can affect the phone.
+    package func inputError(_ args: [String: Any]) -> String? {
+        if let key = required.first(where: { args[$0] == nil }) { return "\(name) requires '\(key)'." }
+        for (key, value) in args {
+            guard let property = properties[key] else { return "\(name) does not take '\(key)'." }
+            if key == "actions" {
+                guard let steps = value as? [[String: Any]], !steps.isEmpty else { return "Expected a nonempty actions array." }
+                for (i, step) in steps.enumerated() {
+                    var fields = step
+                    guard let tool = fields.removeValue(forKey: "tool") as? String, tool != "batch", tool != "screenshot",
+                          let action = AgentTools.named(tool) else { return "Invalid tool in actions[\(i)]." }
+                    if let error = action.inputError(fields) { return "actions[\(i)]: \(error)" }
+                }
+            } else if !Self.matches(value, property) {
+                return "Invalid '\(key)' for \(name). Expected \(property["enum"] ?? property["type"] ?? "a valid argument")."
+            }
+        }
+        return nil
+    }
+
+    private static func matches(_ value: Any, _ property: [String: Any]) -> Bool {
+        switch property["type"] as? String {
+        case "string":
+            guard let text = value as? String else { return false }
+            return (property["enum"] as? [String])?.contains(text) ?? true
+        case "boolean", "integer", "number":
+            guard let number = value as? NSNumber else { return false }
+            let boolean = CFGetTypeID(number) == CFBooleanGetTypeID()
+            if property["type"] as? String == "boolean" { return boolean }
+            if boolean || !number.doubleValue.isFinite { return false }
+            if property["type"] as? String == "integer" { return number as? Int32 != nil && number.doubleValue >= 0 }
+            return true
+        case "array":
+            guard let items = value as? [Any], let item = property["items"] as? [String: Any] else { return false }
+            return items.allSatisfy { matches($0, item) }
+        default: return false
+        }
     }
 }
 
 private func num(_ d: String) -> [String: Any] { ["type": "number", "description": d] }
-private func int(_ d: String) -> [String: Any] { ["type": "integer", "description": d] }
+private func int(_ d: String) -> [String: Any] { ["type": "integer", "minimum": 0, "maximum": Int32.max, "description": d] }
 private func str(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
 private func bool(_ d: String) -> [String: Any] { ["type": "boolean", "description": d] }
 private let space: [String: Any] = ["type": "string", "enum": ["screenshot", "device", "normalized"],
-                                    "description": "Coordinate space: 'screenshot' (default, pixels of the last screenshot), 'device' (raw device pixels) or 'normalized' (0-1)."]
+                                    "description": "Coordinate space: 'screenshot' (default), 'device' (video pixels) or 'normalized' (0-1)."]
 
 public enum AgentTools {
     public static let actionNames: Set<String> = ["tap", "double_tap", "long_press", "swipe", "scroll", "pinch", "type_text",
@@ -48,7 +96,7 @@ public enum AgentTools {
                   ["query": str("Only return lines containing this text (case-insensitive)."), "space": space]),
         AgentTool("batch",
                   "Run several actions in one call, in order, each waiting for the screen to settle before the next. Stops at the first failure. Example: [{\"tool\":\"tap_element\",\"query\":\"Search\"},{\"tool\":\"type_text\",\"text\":\"cafes\",\"submit\":true}]. Returns one screenshot at the end.",
-                  ["actions": ["type": "array", "description": "Steps: objects with \"tool\" (an action tool name) plus that tool's arguments.",
+                  ["actions": ["type": "array", "minItems": 1, "description": "Steps: objects with \"tool\" (an action tool name) plus that tool's arguments.",
                                "items": ["type": "object", "properties": ["tool": ["type": "string"]], "required": ["tool"]]],
                    "space": space],
                   required: ["actions"]),

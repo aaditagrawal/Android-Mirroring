@@ -124,9 +124,10 @@ droidctl type "display"
 droidctl text
 ```
 
-MCP actions return a screenshot after waiting for the screen to settle. Text
-recognition runs locally on the Mac. Coordinates use the most recent screenshot,
-scaled to a 1280-pixel long edge by default.
+`droidctl mcp` supports stateless MCP 2026-07-28 requests and older clients
+that use `initialize`. Actions return a screenshot once the screen settles.
+For custom screenshot sizes, pass the same `max_dimension` when tapping or
+swiping. Text recognition runs locally on the Mac.
 
 Agent access includes shell execution, clipboard access, file transfer, and
 optional unlocking with a saved PIN. Use trusted clients. Read the

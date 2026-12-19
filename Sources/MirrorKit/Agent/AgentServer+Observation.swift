@@ -31,7 +31,7 @@ extension AgentServer {
                 guard let tool = step["tool"] as? String else { throw ADBError("actions[\(i)] has no 'tool'") }
                 guard tool != "batch", tool != "screenshot" else { throw ADBError("actions[\(i)]: '\(tool)' is not allowed in a batch") }
                 var args = step; args.removeValue(forKey: "tool"); args.removeValue(forKey: "screenshot")
-                if args["space"] == nil, let sp = p["space"] { args["space"] = sp }
+                for key in ["space", "max_dimension", "_stateless"] where args[key] == nil { args[key] = p[key] }
                 // Let each step's effect finish before the next one, except for the last
                 // (the batch's own settle/screenshot handles that).
                 if i < steps.count - 1, args["settle"] == nil, AgentServer.actions.contains(tool) { args["settle"] = true }
@@ -57,8 +57,7 @@ extension AgentServer {
                 if n.bounds.width <= 0 || n.bounds.height <= 0 { continue }
                 let devRect = CGRect(x: n.bounds.minX * sx, y: n.bounds.minY * sy, width: n.bounds.width * sx, height: n.bounds.height * sy)
                 let r = try fromDevice(devRect, p)
-                var e: [String: Any] = ["bounds": [Int(r.minX), Int(r.minY), Int(r.maxX), Int(r.maxY)],
-                                        "center": [Int(r.midX), Int(r.midY)]]
+                var e = coordinateFields(r, p)
                 if !n.text.isEmpty { e["text"] = n.text }
                 if !n.desc.isEmpty { e["desc"] = n.desc }
                 if !n.resourceId.isEmpty { e["id"] = n.resourceId.split(separator: "/").last.map(String.init) ?? n.resourceId }
@@ -117,7 +116,7 @@ extension AgentServer {
                     let x = n.center.x * sx, y = n.center.y * sy
                     if long { c.longPress(x: x, y: y, ms: 600) } else { c.tap(x: x, y: y) }
                     let r = try fromDevice(CGRect(x: n.bounds.minX * sx, y: n.bounds.minY * sy, width: n.bounds.width * sx, height: n.bounds.height * sy), p)
-                    return ["tapped": n.label.isEmpty ? n.resourceId : n.label, "center": [Int(r.midX), Int(r.midY)], "matches": matches.count, "source": "ui"]
+                    return ["tapped": n.label.isEmpty ? n.resourceId : n.label, "center": coordinateFields(r, p)["center"]!, "matches": matches.count, "source": "ui"]
                 }
             }
 
@@ -188,9 +187,7 @@ extension AgentServer {
             if !st.settled { r["still_changing"] = true }
         }
         if wantShot {
-            var sp: [String: Any] = [:]
-            if let m = p["max_dimension"] { sp["max_dimension"] = m }
-            r.merge(try captureScreenshot(sp), uniquingKeysWith: { _, b in b })
+            r.merge(try captureScreenshot(p), uniquingKeysWith: { _, b in b })
         }
         return r
     }
@@ -211,7 +208,9 @@ extension AgentServer {
         guard let enc = c.frames.encoded(format: format, maxDimension: maxDim == 0 ? nil : maxDim, quality: 0.75) else {
             throw ADBError("no frame available yet")
         }
-        shotLock.lock(); shotSize = CGSize(width: enc.width, height: enc.height); shotLock.unlock()
+        if p["_stateless"] as? Bool != true {
+            shotLock.withLock { shotSize = CGSize(width: enc.width, height: enc.height) }
+        }
         let dev = try deviceSize()
         return ["image": enc.data.base64EncodedString(), "mime": format == .png ? "image/png" : "image/jpeg",
                 "width": enc.width, "height": enc.height, "device_width": Int(dev.width), "device_height": Int(dev.height)]
@@ -234,7 +233,16 @@ extension AgentServer {
 
     func textEntry(_ text: String, _ box: CGRect, _ scale: CGFloat, _ dev: CGSize, _ p: [String: Any]) throws -> [String: Any] {
         let r = try fromDevice(CGRect(x: box.minX * scale, y: box.minY * scale, width: box.width * scale, height: box.height * scale), p)
-        return ["text": text, "center": [Int(r.midX), Int(r.midY)], "bounds": [Int(r.minX), Int(r.minY), Int(r.maxX), Int(r.maxY)]]
+        var entry = coordinateFields(r, p)
+        entry["text"] = text
+        return entry
+    }
+
+    func coordinateFields(_ r: CGRect, _ params: [String: Any]) -> [String: Any] {
+        if params["space"] as? String == "normalized" {
+            return ["center": [r.midX, r.midY], "bounds": [r.minX, r.minY, r.maxX, r.maxY]]
+        }
+        return ["center": [Int(r.midX), Int(r.midY)], "bounds": [Int(r.minX), Int(r.minY), Int(r.maxX), Int(r.maxY)]]
     }
 
     /// uiautomator dumps take ~1-2 s; reuse the last one while the screen hasn't changed.

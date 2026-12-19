@@ -11,11 +11,14 @@ extension AgentServer {
         return CGSize(width: Int(w), height: Int(h))
     }
 
-    func currentShotSize(_ dev: CGSize) -> CGSize {
-        shotLock.lock(); defer { shotLock.unlock() }
-        if let s = shotSize, abs(s.width / s.height - dev.width / dev.height) < 0.02 { return s }
-        let scale = min(1, CGFloat(AgentAPI.defaultMaxDimension) / max(dev.width, dev.height))
-        return CGSize(width: (dev.width * scale).rounded(), height: (dev.height * scale).rounded())
+    func currentShotSize(_ dev: CGSize, _ params: [String: Any]) -> CGSize {
+        if params["_stateless"] as? Bool != true, params["max_dimension"] == nil,
+           let s = shotLock.withLock({ shotSize }), abs(s.width / s.height - dev.width / dev.height) < 0.02 { return s }
+        let limit = CGFloat(params["max_dimension"] as? Int ?? AgentAPI.defaultMaxDimension)
+        let edge = max(dev.width, dev.height)
+        guard limit > 0, limit < edge else { return dev }
+        // Match Core Image's integral extent without rounding the long edge up by a pixel.
+        return CGSize(width: ceil(dev.width * limit / edge), height: ceil(dev.height * limit / edge))
     }
 
     /// Convert from the requested space to device pixels.
@@ -25,7 +28,7 @@ extension AgentServer {
         case "device": return (x, y)
         case "normalized": return (x * dev.width, y * dev.height)
         default:
-            let s = currentShotSize(dev)
+            let s = currentShotSize(dev, params)
             return (x * dev.width / s.width, y * dev.height / s.height)
         }
     }
@@ -36,7 +39,7 @@ extension AgentServer {
         case "device": return r
         case "normalized": return CGRect(x: r.minX / dev.width, y: r.minY / dev.height, width: r.width / dev.width, height: r.height / dev.height)
         default:
-            let s = currentShotSize(dev)
+            let s = currentShotSize(dev, params)
             let fx = s.width / dev.width, fy = s.height / dev.height
             return CGRect(x: (r.minX * fx).rounded(), y: (r.minY * fy).rounded(), width: (r.width * fx).rounded(), height: (r.height * fy).rounded())
         }

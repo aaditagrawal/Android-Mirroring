@@ -34,6 +34,23 @@ If installed under `~/Applications`, use that absolute path instead. Settings â†
 Agents generates snippets for the running app's location. Restart the MCP client
 after adding a server.
 
+`droidctl mcp` supports [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
+over stdio. Clients can call tools directly. Each request includes its version
+and capabilities in `params._meta`. For example, to discover the server without
+starting the app or connecting a phone, send this line:
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+Clients can cache discovery and the tool list for five minutes. Tool results
+are never included in that cache. Older clients can still use `initialize`
+and `ping` through revision `2025-11-25` with the same server configuration.
+
+Send `notifications/cancelled` with `params.requestId` to drop a queued call
+or stop waiting for its result. Cancellation cannot undo actions sent to the
+app. If the connection drops during an action, check the screen before retrying.
+
 ## Tools and coordinates
 
 Run `droidctl tools` for the current JSON schemas. The catalog lives in
@@ -48,10 +65,12 @@ Run `droidctl tools` for the current JSON schemas. The catalog lives in
 | Files and shell | `install_apk`, `push_file`, `pull_file`, `shell` |
 | Session | `wait`, `show_window` |
 
-Coordinates default to pixels in the most recent screenshot, whose long edge
-is 1280 pixels by default. Pass `space: "device"` for video-frame pixels or
-`space: "normalized"` for fractions from 0 to 1. If several clients request
-different screenshot sizes, use an explicit coordinate space to avoid ambiguity.
+MCP 2026-07-28 uses a fresh screenshot grid for each request, scaled to a
+maximum long edge of 1280 pixels. If you take a screenshot with `max_dimension: 640`,
+pass `max_dimension: 640` to `tap`, `swipe`, or `batch` when using its pixels.
+Use `0` for full resolution. The CLI and older MCP clients still default to the
+last screenshot. All clients can pass `space: "device"` for video-frame pixels
+or `space: "normalized"` for fractions from 0 to 1.
 
 MCP actions return a screenshot by default. `screenshot: false` skips it;
 `settle: true` still waits for visible changes to finish. Raw API and CLI calls

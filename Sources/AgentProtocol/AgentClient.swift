@@ -38,6 +38,9 @@ public final class AgentClient {
 
     deinit { if fd >= 0 { close(fd) } }
 
+    /// Wake a blocked call. The caller keeps this connection alive and never reconnects it.
+    package func interrupt() { shutdown(fd, SHUT_RDWR) }
+
     /// Send a request and wait for its response.
     public func call(_ method: String, _ params: [String: Any] = [:]) throws -> [String: Any] {
         // Long-lived clients may run without a run loop to drain Foundation's JSON temporaries.
@@ -72,7 +75,8 @@ public final class AgentClient {
             var off = 0
             while off < raw.count {
                 let n = write(fd, raw.baseAddress! + off, raw.count - off)
-                if n <= 0 { throw AgentError.message("write failed") }
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 { throw AgentError.writeFailed }
                 off += n
             }
         }
@@ -93,10 +97,12 @@ public final class AgentClient {
 
 public enum AgentError: Error, CustomStringConvertible {
     case notRunning
+    case writeFailed
     case message(String)
     public var description: String {
         switch self {
         case .notRunning: return "Android Mirroring is not running"
+        case .writeFailed: return "write failed"
         case .message(let m): return m
         }
     }

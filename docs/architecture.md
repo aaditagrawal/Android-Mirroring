@@ -92,6 +92,13 @@ The app listens on a local, user-only Unix socket. `droidctl` speaks this API
 directly or translates MCP stdio requests into it. The tool catalog is the shared
 source of action names and parameter schemas.
 
+MCP 2026-07-28 requests supply their own version and capabilities. Only a legacy
+`initialize` enables metadata-free tool requests. Discovery and listing stay local.
+A bounded serial worker handles phone calls so stdin can still accept cancellation.
+It reuses the app socket, but never replays an action after losing its reply.
+Modern requests set `_stateless` after argument validation so screenshot grids
+depend only on the current frame and `max_dimension`, including in batches.
+
 For MCP calls, `droidctl` sets `mcp: true` on the socket request, outside the
 tool arguments. The app encodes the content once in `AgentProtocol` and sends
 `{"id":n,"mcp":{...}}`. The bridge checks the socket ID and wraps the content

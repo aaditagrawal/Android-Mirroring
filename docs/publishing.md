@@ -35,7 +35,7 @@ the repository. Local validation cannot establish hosted CI results.
 
 ## Release preparation
 
-The build script currently labels bundles `1.0.1` and builds for the current Mac's
+The build script sets the bundle version and builds for the current Mac's
 architecture. Before advertising a downloadable release:
 
 - Choose a release version and update the bundle and MCP server version together.

@@ -6,9 +6,9 @@ import Foundation
 ///   → {"id": 1, "method": "tap", "params": {"x": 540, "y": 1200}}
 ///   ← {"id": 1, "result": {...}}            or   {"id": 1, "error": "message"}
 ///
-/// Coordinates are always in *screenshot space*: the pixel grid of the image returned by
-/// the most recent `screenshot` call (default: the long edge scaled to `defaultMaxDimension`).
-/// Pass `"space": "device"` to use raw device pixels instead.
+/// Screenshot coordinates use `max_dimension`. Without it the CLI uses the last screenshot;
+/// stateless requests use `defaultMaxDimension` and never change the CLI's grid.
+/// Pass `"space": "device"` for video pixels or `"space": "normalized"` for fractions.
 public enum AgentAPI {
     public static let defaultMaxDimension = 1280
 

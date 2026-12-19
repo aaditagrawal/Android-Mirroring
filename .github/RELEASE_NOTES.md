@@ -1,11 +1,19 @@
-## What's new in 1.0.1
+## What's new in 1.1.0
 
-- An iPhone Mirroring-style outline and attached toolbar, rendered as one
-  continuous Liquid Glass surface on macOS 26 or later.
-- Controls reveal near the top of the phone and hide while reading or scrolling.
-- Expanded windows reclaim the reserved toolbar gap while preserving the phone's
-  proportions. The outline stays outside the video, and older macOS versions use
-  a standard-material fallback.
+- Connect over USB or Wi-Fi with guided setup in **Phones**. Saved phones stay
+  visible when offline, and you can cancel a reconnect or switch phones.
+- Launch favorite Android apps from the menu bar. Press **Shift-Command-T** to
+  keep the mirror controls visible.
+- `droidctl mcp` supports stateless MCP 2026-07-28 requests, discovery and
+  cancellation. Older clients can still use `initialize`. If you capture a
+  custom-sized screenshot, pass the same `max_dimension` with coordinates.
+- Repeated screenshots reuse the encoded image when the frame hasn't changed.
+  The MCP bridge forwards images and UI trees without decoding them again.
+- The bridge checks batch arguments before starting and no longer repeats a
+  phone action when the app's reply is lost.
+
+The automated checks cover the Mac build, media processing and CLI/MCP behavior.
+This release hasn't been tested with a physical Android phone.
 
 ## Installation
 

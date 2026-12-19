@@ -29,6 +29,35 @@ struct AgentTests {
         #expect(AgentServer.actions == AgentTools.actionNames)
     }
 
+    @Test func testToolValidationChecksTheWholeBatchBeforeExecution() throws {
+        let batch = try #require(AgentTools.named("batch"))
+        let tap: [String: Any] = ["tool": "tap", "x": 0.25, "y": 1, "space": "normalized", "screenshot": false]
+        let key: [String: Any] = ["tool": "press_key", "key": "enter", "meta": ["ctrl"]]
+        #expect(batch.inputError(["actions": [tap, key], "max_dimension": 720]) == nil)
+        let invalid: [[String: Any]] = [
+            ["tool": "debug_window"], ["tool": "batch", "actions": [tap]], ["tool": "tap", "x": 1],
+            ["tool": "press_key", "key": "enter", "meta": ["invalid"]], ["tool": "wait", "ms": 1.5],
+            ["tool": "status", "_stateless": false], ["tool": "show_window", "visible": 1],
+        ]
+        for step in invalid {
+            #expect(batch.inputError(["actions": [tap, step]])?.contains("actions[1]") == true)
+        }
+    }
+
+    @Test func testStatelessCoordinatesIgnoreTheLastClientsScreenshot() {
+        let server = server(path: "/tmp/unused.sock")
+        let frame = CGSize(width: 1080, height: 2340)
+        server.shotSize = CGSize(width: 360, height: 780)
+        #expect(server.currentShotSize(frame, ["_stateless": true]) == CGSize(width: 591, height: 1280))
+        #expect(server.currentShotSize(frame, ["_stateless": true, "max_dimension": 640]) == CGSize(width: 296, height: 640))
+        #expect(server.currentShotSize(frame, ["_stateless": true, "max_dimension": 0]) == frame)
+        #expect(server.currentShotSize(frame, [:]) == CGSize(width: 360, height: 780))
+        let box = CGRect(x: 0.25, y: 0.5, width: 0.25, height: 0.125)
+        let fields = server.coordinateFields(box, ["space": "normalized"])
+        #expect(fields["center"] as? [CGFloat] == [0.375, 0.5625])
+        #expect(fields["bounds"] as? [CGFloat] == [0.25, 0.5, 0.5, 0.625])
+    }
+
     @Test func testSocketRoundTripPermissionsAndReconnect() throws {
         let path = "/tmp/am-test-\(UUID().uuidString).sock"
         let server = server(path: path)

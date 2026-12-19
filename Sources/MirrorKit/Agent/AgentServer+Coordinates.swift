@@ -57,18 +57,15 @@ extension AgentServer {
     }
 
     func physicalSize(_ serial: String) -> (Double, Double)? {
-        cacheLock.lock()
-        let cached = physicalSizeCache[serial]
-        cacheLock.unlock()
-        if let (t, c) = cached, Date().timeIntervalSince(t) < 30 { return c }
-        guard let out = try? controller.adb.shell(serial: serial, "wm size", timeout: 5) else { return nil }
-        // "Physical size: 1080x2340\nOverride size: ..." – the override (if any) is what apps see.
-        let lines = out.split(separator: "\n")
-        let line = lines.first(where: { $0.contains("Override size") }) ?? lines.first(where: { $0.contains("Physical size") })
-        guard let l = line, let dims = l.split(separator: ":").last?.trimmingCharacters(in: .whitespaces).split(separator: "x"),
-              dims.count == 2, let w = Double(dims[0]), let h = Double(dims[1]) else { return nil }
-        cacheLock.lock(); physicalSizeCache[serial] = (Date(), (w, h)); cacheLock.unlock()
-        return (w, h)
+        try? physicalSizeCache.value(for: serial, isFresh: { _, age in age < .seconds(30) }) {
+            let out = try controller.adb.shell(serial: serial, "wm size", timeout: 5)
+            // "Physical size: 1080x2340\nOverride size: ..." – the override (if any) is what apps see.
+            let lines = out.split(separator: "\n")
+            let line = lines.first(where: { $0.contains("Override size") }) ?? lines.first(where: { $0.contains("Physical size") })
+            guard let l = line, let dims = l.split(separator: ":").last?.trimmingCharacters(in: .whitespaces).split(separator: "x"),
+                  dims.count == 2, let w = Double(dims[0]), let h = Double(dims[1]) else { throw ADBError("invalid wm size") }
+            return (w, h)
+        }
     }
 
 }

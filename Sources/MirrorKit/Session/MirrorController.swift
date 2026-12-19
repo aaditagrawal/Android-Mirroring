@@ -179,12 +179,13 @@ public final class MirrorController: ObservableObject, @unchecked Sendable {
             // unevenly (16/25/33 ms gaps); uncapped, the phone's own cadence is perfectly even.
             o.maxFps = fps > 0 ? fps : (isSlow(t) ? 60 : 0)
         }
-        // Every address this phone is known at (its other transports and learned endpoints):
-        // the direct media connection races them and keeps the first that answers.
-        o.directHosts = directHosts(for: t)
-        // Over USB, adb's own transport is the fast path (no Wi-Fi in the loop): never race the
-        // phone's network addresses there.
-        if t.kind == .usb { o.transport = MirrorSettings.usbTransport == "direct" ? .auto : .adb; if o.transport == .adb { o.directHosts = [] } }
+        // USB normally bypasses the network race entirely.
+        if t.kind == .usb && MirrorSettings.usbTransport != "direct" {
+            o.transport = .adb
+        } else if let device {
+            let known = devices.known.first { $0.id == device.id }?.endpoints ?? []
+            o.directHosts = (device.transports.map(\.serial) + known).compactMap(ScrcpySession.tcpHost)
+        }
         // Qualcomm encoders have a low-latency mode (~8 ms less touch-to-photon in our tests).
         if devices.isQualcomm(t.serial) { o.videoCodecOptions += ",vendor.qti-ext-enc-low-latency.enable:int=1" }
         o.audio = MirrorSettings.audio
@@ -194,20 +195,6 @@ public final class MirrorController: ObservableObject, @unchecked Sendable {
         // Development: mirror a virtual display instead of the phone's screen (performance tests).
         if let vd = UserDefaults.standard.string(forKey: "debugVirtualDisplay"), !vd.isEmpty { o.newDisplay = vd }
         return o
-    }
-
-    private func directHosts(for t: Transport) -> [String] {
-        func host(_ ep: String) -> String? {
-            guard let c = ep.lastIndex(of: ":"), !ep.contains("._adb") else { return nil }
-            let h = String(ep[..<c]); return h.isEmpty ? nil : h
-        }
-        var hosts: [String] = []
-        let d = device
-        for tr in d?.transports ?? [] { if let h = host(tr.serial), !hosts.contains(h) { hosts.append(h) } }
-        if let id = d?.id, let k = devices.known.first(where: { $0.id == id }) {
-            for ep in k.endpoints { if let h = host(ep), !hosts.contains(h) { hosts.append(h) } }
-        }
-        return hosts
     }
 
     private func isSlow(_ t: Transport) -> Bool {

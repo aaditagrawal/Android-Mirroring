@@ -298,6 +298,8 @@ final class VideoRenderer: NSObject, CAMetalDisplayLinkDelegate {
     fragment float4 frag(V in [[stage_in]], texture2d<float> y [[texture(0)]], texture2d<float> c [[texture(1)]],
                          sampler s [[sampler(0)]], constant U& u [[buffer(0)]]) {
         float2 d = u.texel;
+        // At native size or larger the four taps coincide.
+        if (d.x == 0) return float4(saturate(rgb(y, c, s, in.uv, u)), 1);
         float3 col = rgb(y, c, s, in.uv + float2(-d.x, -d.y), u) + rgb(y, c, s, in.uv + float2(d.x, -d.y), u)
                    + rgb(y, c, s, in.uv + float2(-d.x, d.y), u) + rgb(y, c, s, in.uv + float2(d.x, d.y), u);
         return float4(saturate(col * 0.25), 1);

@@ -39,20 +39,7 @@ extension MirrorController {
     /// which works in every text field regardless of keyboard app.
     public func type(_ text: String) {
         guard let s = session, !text.isEmpty else { return }
-        let ascii = text.unicodeScalars.allSatisfy { $0.isASCII && ($0.value >= 0x20 || $0 == "\n" || $0 == "\t") }
-        if ascii {
-            var chunk = ""
-            for ch in text {
-                if ch == "\n" {
-                    if !chunk.isEmpty { s.send(ControlMessage.text(chunk)); chunk = "" }
-                    key(AKey.enter)
-                    continue
-                }
-                chunk.append(ch)
-                if chunk.utf8.count >= 250 { s.send(ControlMessage.text(chunk)); chunk = "" }
-            }
-            if !chunk.isEmpty { s.send(ControlMessage.text(chunk)) }
-        } else {
+        if !ControlMessage.injectASCII(text, send: s.send) {
             setDeviceClipboard(text, paste: true)
         }
     }

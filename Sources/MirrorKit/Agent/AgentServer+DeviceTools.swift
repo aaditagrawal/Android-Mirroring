@@ -57,10 +57,11 @@ extension AgentServer {
         case "notifications":
             let list = try DeviceQueries(adb: c.adb, serial: try requireSerial()).notifications()
             let limit = Int(num(p, "limit") ?? 30)
+            let visible = list.filter { !$0.groupSummary && !($0.title.isEmpty && $0.text.isEmpty) }
+            guard limit > 0, !visible.isEmpty else { return ["notifications": [], "count": 0] }
             let labels = (try? cachedApps()).map { Dictionary($0.map { ($0.package, $0.label) }, uniquingKeysWith: { a, _ in a }) } ?? [:]
             let iso = ISO8601DateFormatter()
-            let items = list.filter { !$0.groupSummary && !($0.title.isEmpty && $0.text.isEmpty) }
-                .sorted { ($0.postedAt ?? .distantPast) > ($1.postedAt ?? .distantPast) }
+            let items = visible.sorted { ($0.postedAt ?? .distantPast) > ($1.postedAt ?? .distantPast) }
                 .prefix(limit)
                 .map { n -> [String: Any] in
                     var e: [String: Any] = ["app": labels[n.package] ?? n.package, "package": n.package, "title": n.title, "text": n.text]
@@ -125,13 +126,10 @@ extension AgentServer {
     }
 
     func cachedApps() throws -> [PhoneApp] {
-        cacheLock.lock()
-        let cached = appCache
-        cacheLock.unlock()
-        if let (t, apps) = cached, Date().timeIntervalSince(t) < 300 { return apps }
-        let apps = try DeviceQueries(adb: controller.adb, serial: try requireSerial()).listApps()
-        cacheLock.lock(); appCache = (Date(), apps); cacheLock.unlock()
-        return apps
+        let serial = try requireSerial()
+        return try appCache.value(for: serial, isFresh: { _, age in age < .seconds(300) }) {
+            try DeviceQueries(adb: controller.adb, serial: serial).listApps()
+        }
     }
 
     func resolveApp(label: String) throws -> String {
@@ -169,15 +167,15 @@ extension AgentServer {
         let c = controller
         var r = statusInfo()
         let serial = try requireSerial()
-        let q = DeviceQueries(adb: c.adb, serial: serial)
-        if let b = q.battery() { r["battery"] = ["level": b.level, "charging": b.charging] }
+        let power = DeviceQueries(adb: c.adb, serial: serial).powerStatus()
+        if let b = power.battery { r["battery"] = ["level": b.level, "charging": b.charging] }
         let (w, h) = c.screenSize
         r["video_size"] = [Int(w), Int(h)]
         if let phys = physicalSize(serial) { r["screen_size"] = [Int(phys.0), Int(phys.1)] }
         let s = DispatchQueue.main.sync { c.stats }
         r["stream"] = ["codec": s.codec, "fps": (s.fps * 10).rounded() / 10, "mbps": (s.bitrateMbps * 100).rounded() / 100]
-        r["locked"] = q.isLocked()
-        r["screen_on"] = q.isScreenOn()
+        r["locked"] = power.locked
+        r["screen_on"] = power.screenOn
         return r
     }
 }

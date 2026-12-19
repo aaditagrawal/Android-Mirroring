@@ -43,20 +43,19 @@ public final class VideoDecoder {
     /// Split an Annex-B buffer into NAL units (without start codes).
     public static func splitNALs(_ p: UnsafePointer<UInt8>, _ count: Int) -> [Range<Int>] {
         var ranges: [Range<Int>] = []
-        var i = 0
         var start = -1
-        while i + 2 < count {
-            if p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1 {
-                if start >= 0 {
-                    var end = i
-                    if end > start && p[end - 1] == 0 { end -= 1 } // 4-byte start code
-                    ranges.append(start..<end)
-                }
-                i += 3
-                start = i
-                continue
+        // Both start codes end in 00 00 01. Skip directly to candidate final bytes.
+        var search = 2
+        while search < count, let one = memchr(p + search, 1, count - search) {
+            let i = UnsafeRawPointer(p).distance(to: one)
+            search = i + 1
+            guard p[i - 2] == 0 && p[i - 1] == 0 else { continue }
+            if start >= 0 {
+                var end = i - 2
+                if end > start && p[end - 1] == 0 { end -= 1 } // 4-byte start code
+                ranges.append(start..<end)
             }
-            i += 1
+            start = i + 1
         }
         if start >= 0 && start < count { ranges.append(start..<count) }
         if start < 0 && count > 0 { ranges.append(0..<count) } // no start code: treat as single NAL

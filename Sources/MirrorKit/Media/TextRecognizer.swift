@@ -60,16 +60,23 @@ public enum TextRecognizer {
         .sorted { abs($0.box.midY - $1.box.midY) < 8 ? $0.box.minX < $1.box.minX : $0.box.midY < $1.box.midY }
     }
 
+    private static let matchOptions: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+
+    /// Waiting for text needs neither Vision substring boxes nor a ranked list.
+    static func contains(_ query: String, in lines: [ScreenText]) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return !q.isEmpty && lines.contains { $0.text.range(of: q, options: matchOptions) != nil }
+    }
+
     /// Lines containing `query` (case/diacritic-insensitive), best first, then top to bottom.
     public static func find(_ query: String, in lines: [ScreenText]) -> [TextMatch] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return [] }
-        let opts: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
         var out: [TextMatch] = []
         for line in lines {
-            guard let r = line.text.range(of: q, options: opts) else { continue }
+            guard let r = line.text.range(of: q, options: matchOptions) else { continue }
             let score: Int
-            if line.text.compare(q, options: opts) == .orderedSame { score = 0 }
+            if line.text.compare(q, options: matchOptions) == .orderedSame { score = 0 }
             else if r.lowerBound == line.text.startIndex { score = 1 }
             else { score = 2 }
             out.append(TextMatch(line: line, box: score == 0 ? line.box : line.box(of: r), score: score))

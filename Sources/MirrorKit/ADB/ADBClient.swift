@@ -276,13 +276,13 @@ public final class ADBClient: @unchecked Sendable {
         hdr += spec
         try sock.write(hdr)
         let chunk = 64 * 1024
-        var offset = 0
-        while offset < data.count {
-            let end = min(offset + chunk, data.count)
+        var offset = data.startIndex
+        while offset < data.endIndex {
+            let end = min(offset + chunk, data.endIndex)
             var dh: [UInt8] = Array("DATA".utf8)
             dh.appendLE(UInt32(end - offset))
             try sock.write(dh)
-            try sock.write(data.subdata(in: offset..<end))
+            try sock.write(data[offset..<end])
             offset = end
         }
         var done: [UInt8] = Array("DONE".utf8)
@@ -316,7 +316,12 @@ public final class ADBClient: @unchecked Sendable {
             let id = String(decoding: h[0..<4], as: UTF8.self)
             let len = Int(UInt32(h[4]) | UInt32(h[5]) << 8 | UInt32(h[6]) << 16 | UInt32(h[7]) << 24)
             if id == "DATA" {
-                out.append(try sock.readFully(len))
+                if len == 0 { continue }
+                let offset = out.count
+                out.count += len
+                try out.withUnsafeMutableBytes { raw in
+                    try sock.readFully(into: raw.baseAddress! + offset, count: len)
+                }
             } else if id == "DONE" {
                 break
             } else if id == "FAIL" {

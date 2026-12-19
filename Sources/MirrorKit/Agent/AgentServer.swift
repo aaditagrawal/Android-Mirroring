@@ -96,8 +96,7 @@ public final class AgentServer: @unchecked Sendable {
             guard !line.isEmpty else { continue }
             // Release screenshot and JSON temporaries before waiting for another request.
             let ok = autoreleasepool {
-                let response = handleLine(line)
-                var out = (try? JSONSerialization.data(withJSONObject: response, options: .withoutEscapingSlashes)) ?? Data("{\"error\":\"encode\"}".utf8)
+                var out = handleLine(line)
                 out.append(0x0A)
                 return out.withUnsafeBytes { raw -> Bool in
                     var off = 0
@@ -113,9 +112,9 @@ public final class AgentServer: @unchecked Sendable {
         }
     }
 
-    private func handleLine(_ line: Data) -> [String: Any] {
+    private func handleLine(_ line: Data) -> Data {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let method = obj["method"] as? String else {
-            return ["error": "invalid request"]
+            return Data(#"{"error":"invalid request"}"#.utf8)
         }
         let id = obj["id"] ?? NSNull()
         let params = obj["params"] as? [String: Any] ?? [:]
@@ -123,10 +122,13 @@ public final class AgentServer: @unchecked Sendable {
         do {
             let result = try dispatch(method, params)
             Log.info("agent \(method) \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
-            return ["id": id, "result": result]
+            if obj["mcp"] as? Bool == true, let id = id as? Int {
+                return try MCPToolResult.reply(id: id, result: result)
+            }
+            return try JSONSerialization.data(withJSONObject: ["id": id, "result": result], options: .withoutEscapingSlashes)
         } catch {
             Log.warn("agent \(method) failed: \(error)")
-            return ["id": id, "error": "\(error)"]
+            return (try? JSONSerialization.data(withJSONObject: ["id": id, "error": "\(error)"])) ?? Data(#"{"error":"encode"}"#.utf8)
         }
     }
 }

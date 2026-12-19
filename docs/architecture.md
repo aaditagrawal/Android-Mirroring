@@ -92,6 +92,14 @@ The app listens on a local, user-only Unix socket. `droidctl` speaks this API
 directly or translates MCP stdio requests into it. The tool catalog is the shared
 source of action names and parameter schemas.
 
+For MCP calls, `droidctl` sets `mcp: true` on the socket request, outside the
+tool arguments. The app encodes the content once in `AgentProtocol` and sends
+`{"id":n,"mcp":{...}}`. The bridge checks the socket ID and wraps the content
+with the caller's JSON-RPC ID without parsing screenshots or UI trees again.
+Older apps ignore the extra field, so the bridge formats their regular result
+locally without repeating the action. Errors and ordinary CLI requests use the
+original socket format.
+
 An action can wait for `FrameStore`'s luma signature to stop changing and encode
 the settled frame in the same response. OCR results are cached by frame counter;
 UI tree and app queries have separate caches. Coordinate helpers translate

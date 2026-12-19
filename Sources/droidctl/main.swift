@@ -24,7 +24,7 @@ if cmd == "mcp" {
     exit(0)
 }
 if cmd == "tools" {
-    print(jsonString(AgentTools.all.map { ["name": $0.name, "description": $0.description, "inputSchema": $0.schema] }))
+    print(jsonString(MCPServer.tools))
     exit(0)
 }
 if cmd == "-h" || cmd == "--help" || cmd == "help" { usage(exitCode: 0) }

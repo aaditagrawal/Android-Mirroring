@@ -41,12 +41,31 @@ public final class AgentClient {
     /// Send a request and wait for its response.
     public func call(_ method: String, _ params: [String: Any] = [:]) throws -> [String: Any] {
         // Long-lived clients may run without a run loop to drain Foundation's JSON temporaries.
-        try autoreleasepool { try exchange(method, params) }
+        try autoreleasepool {
+            let id = try send(method, params)
+            while true {
+                if let result = try decode(readReply(), id: id) { return result }
+            }
+        }
     }
 
-    private func exchange(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
+    package func callMCP(_ method: String, _ params: [String: Any]) throws -> Data {
+        let id = try send(method, params, mcp: true)
+        let prefix = MCPToolResult.prefix(id: id)
+        while true {
+            let line = try readReply()
+            if line.starts(with: prefix), line.last == 0x7D {
+                return line.dropFirst(prefix.count).dropLast()
+            }
+            // Older apps ignore the extra field. Convert their response without resending the action.
+            if let result = try decode(line, id: id) { return try MCPToolResult.encode(result) }
+        }
+    }
+
+    private func send(_ method: String, _ params: [String: Any], mcp: Bool = false) throws -> Int {
         let id = nextId; nextId += 1
-        let req: [String: Any] = ["id": id, "method": method, "params": params]
+        var req: [String: Any] = ["id": id, "method": method, "params": params]
+        if mcp { req["mcp"] = true }
         var data = try JSONSerialization.data(withJSONObject: req, options: .withoutEscapingSlashes)
         data.append(0x0A)
         try data.withUnsafeBytes { raw in
@@ -57,13 +76,18 @@ public final class AgentClient {
                 off += n
             }
         }
-        while let line = reader.nextLine(from: fd) {
-            guard let obj = try JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-            if (obj["id"] as? Int) != id { continue }
-            if let err = obj["error"] as? String { throw AgentError.message(err) }
-            return obj["result"] as? [String: Any] ?? [:]
-        }
-        throw AgentError.message("connection closed by Android Mirroring")
+        return id
+    }
+
+    private func readReply() throws -> Data {
+        guard let line = reader.nextLine(from: fd) else { throw AgentError.message("connection closed by Android Mirroring") }
+        return line
+    }
+
+    private func decode(_ line: Data, id: Int) throws -> [String: Any]? {
+        guard let obj = try JSONSerialization.jsonObject(with: line) as? [String: Any], obj["id"] as? Int == id else { return nil }
+        if let err = obj["error"] as? String { throw AgentError.message(err) }
+        return obj["result"] as? [String: Any] ?? [:]
     }
 }
 

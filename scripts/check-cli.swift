@@ -33,18 +33,21 @@ let requests = """
 {"jsonrpc":"2.0","id":3,"method":"ping"}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"missing_tool","arguments":{}}}
 {"jsonrpc":"2.0","id":5,"method":"missing_method"}
-
+{"jsonrpc":"2.0","id":"again\\n\\\"📱","method":"tools/list"}
 """
 let (mcpStatus, output) = try run(executable, ["mcp"], input: requests)
 let replies = try output.split(separator: "\n").map {
     try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any]
 }
-try check(mcpStatus == 0 && replies.count == 5, "MCP framing or notification handling failed")
-try check(replies.map { $0["id"] as? Int } == [1, 2, 3, 4, 5], "MCP response IDs changed")
+try check(mcpStatus == 0 && replies.count == 6, "MCP framing or notification handling failed")
+try check(replies.prefix(5).map { $0["id"] as? Int } == [1, 2, 3, 4, 5], "MCP response IDs changed")
+try check(replies[5]["id"] as? String == "again\n\"📱", "Cached catalog lost its escaped request ID")
 let initialization = replies[0]["result"] as? [String: Any]
 try check(initialization?["protocolVersion"] as? String == "2025-06-18", "MCP initialization failed")
-let listed = (replies[1]["result"] as? [String: Any])?["tools"] as? [[String: Any]]
-try check(listed?.compactMap { $0["name"] as? String } == tools.compactMap { $0["name"] as? String }, "CLI and MCP tools diverged")
+for index in [1, 5] {
+    let listed = (replies[index]["result"] as? [String: Any])?["tools"] as? NSArray
+    try check(listed?.isEqual(to: tools) == true, "CLI and MCP tool schemas diverged")
+}
 try check((replies[3]["result"] as? [String: Any])?["isError"] as? Bool == true, "Unknown tool did not fail")
 try check((replies[4]["error"] as? [String: Any])?["code"] as? Int == -32601, "Unknown method did not fail")
 print("CLI and MCP checks passed (\(tools.count) tools; no phone used)")

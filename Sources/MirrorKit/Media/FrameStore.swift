@@ -161,10 +161,11 @@ public final class FrameStore: @unchecked Sendable {
         }
         // Without an action to wait for, the screen has been quiet since its last frame
         // (frames only arrive on change). Don't even map the pixels if already quiet.
-        var seen = frameCounter
-        var quietSince = counter == nil ? min(Date(), lastFrameTime) : Date()
+        let (initial, version, time) = frameCondition.withLock { (latest, self.counter, updatedAt) }
+        var seen = version
+        var quietSince = counter == nil ? min(Date(), time) : Date()
         if Date().timeIntervalSince(quietSince) >= quiet { return done(true, changed) }
-        var reference = signature()
+        var reference = initial.flatMap(FrameStore.signature(of:))
         while true {
             let now = Date()
             let left = quiet - now.timeIntervalSince(quietSince)

@@ -230,7 +230,10 @@ public struct DeviceQueries {
     /// These dumps have distinct field names, so device_info can request all three in one ADB stream.
     func powerStatus() -> (battery: (level: Int, charging: Bool)?, locked: Bool, screenOn: Bool) {
         let cmd = [Self.batteryCommand, Self.lockCommand, Self.powerCommand].joined(separator: "; ")
-        let out = (try? adb.shell(serial: serial, cmd, timeout: 6)) ?? ""
+        guard let out = try? adb.shell(serial: serial, cmd, timeout: 6) else {
+            // A timeout in one dump discards the whole stream. Recover the other readings.
+            return (battery(), isLocked(), isScreenOn())
+        }
         return (Self.parseBattery(out), Self.parseLocked(out), out.contains("mWakefulness=Awake"))
     }
 

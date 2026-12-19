@@ -9,31 +9,37 @@ import VideoToolbox
 /// Holds the most recent decoded frame. Agent screenshots read from here, so they cost
 /// one GPU downscale + JPEG encode (~5-10 ms) instead of an `adb screencap` round trip (~500+ ms).
 public final class FrameStore: @unchecked Sendable {
-    private let lock = NSLock()
-    private var latest: CVPixelBuffer?
-    public private(set) var frameCounter: UInt64 = 0
-    public private(set) var lastFrameTime = Date.distantPast
-    private let ciContext = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: false])
     private let frameCondition = NSCondition()
+    private var latest: CVPixelBuffer?
+    private var counter: UInt64 = 0
+    private var updatedAt = Date.distantPast
+    private var cachedEncoding: (format: Format, maxDimension: Int?, quality: Double,
+                                 image: (data: Data, width: Int, height: Int))?
+    private let ciContext = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: false])
 
     public init() {}
 
     public func update(_ pb: CVPixelBuffer) {
         frameCondition.lock()
-        lock.lock()
         latest = pb
-        frameCounter &+= 1
-        lastFrameTime = Date()
-        lock.unlock()
+        cachedEncoding = nil
+        counter &+= 1
+        updatedAt = Date()
         frameCondition.broadcast()
         frameCondition.unlock()
     }
 
     public func clear() {
-        lock.lock(); latest = nil; lock.unlock()
+        frameCondition.withLock {
+            latest = nil
+            cachedEncoding = nil
+            counter &+= 1 // Invalidate frame-keyed OCR and accessibility results across sessions.
+        }
     }
 
-    public var current: CVPixelBuffer? { lock.lock(); defer { lock.unlock() }; return latest }
+    public var current: CVPixelBuffer? { frameCondition.withLock { latest } }
+    public var frameCounter: UInt64 { frameCondition.withLock { counter } }
+    public var lastFrameTime: Date { frameCondition.withLock { updatedAt } }
 
     public var size: CGSize? {
         guard let pb = current else { return nil }
@@ -46,7 +52,7 @@ public final class FrameStore: @unchecked Sendable {
         let deadline = Date().addingTimeInterval(timeout)
         frameCondition.lock()
         defer { frameCondition.unlock() }
-        while frameCounter <= counter || current == nil {
+        while self.counter <= counter || latest == nil {
             if !frameCondition.wait(until: deadline) { return false }
         }
         return true
@@ -82,23 +88,29 @@ public final class FrameStore: @unchecked Sendable {
         let portrait = h >= w
         let cols = portrait ? 24 : 48, rows = portrait ? 48 : 24
         let top = h * (portrait ? 4 : 7) / 100
-        let usableH = h - top
-        var sums = [UInt32](repeating: 0, count: cols * rows)
-        var counts = [UInt32](repeating: 0, count: cols * rows)
-        let p = base.assumingMemoryBound(to: UInt8.self)
-        var y = top
-        while y < h {
-            let row = min(rows - 1, (y - top) * rows / usableH) * cols
-            let line = p + y * stride
-            var x = 0
-            while x < w {
-                let i = row + min(cols - 1, x * cols / w)
-                sums[i] &+= UInt32(line[x]); counts[i] &+= 1
-                x += 3
-            }
-            y += 3
+        // Sample every third pixel. Invert floor(pixel * cells / length) once per
+        // cell boundary instead of dividing and updating a histogram per sample.
+        func boundaries(_ length: Int, _ cells: Int) -> [Int] {
+            (0...cells).map { ($0 * length + 3 * cells - 1) / (3 * cells) }
         }
-        return (0..<sums.count).map { counts[$0] == 0 ? 0 : UInt8(sums[$0] / counts[$0]) }
+        let xs = boundaries(w, cols), ys = boundaries(h - top, rows)
+        let p = base.assumingMemoryBound(to: UInt8.self)
+        var result = [UInt8](repeating: 0, count: cols * rows)
+        for row in 0..<rows {
+            let yRange = ys[row]..<ys[row + 1]
+            for col in 0..<cols {
+                let xRange = xs[col]..<xs[col + 1]
+                let count = xRange.count * yRange.count
+                guard count > 0 else { continue }
+                var sum = 0
+                for y in yRange {
+                    let line = p + (top + 3 * y) * stride
+                    for x in xRange { sum += Int(line[3 * x]) }
+                }
+                result[row * cols + col] = UInt8(sum / count)
+            }
+        }
+        return result
     }
 
     /// Largest per-cell luma difference between two signatures (0-255).
@@ -147,15 +159,12 @@ public final class FrameStore: @unchecked Sendable {
             guard waitForFrame(after: counter, timeout: reactTimeout) else { return done(true, false) }
             changed = true
         }
-        var reference = signature()
-        var seen = frameCounter
         // Without an action to wait for, the screen has been quiet since its last frame
-        // (frames only arrive on change), so a still screen returns immediately.
-        var quietSince = Date()
-        if counter == nil {
-            lock.lock(); let last = lastFrameTime; lock.unlock()
-            quietSince = min(quietSince, last)
-        }
+        // (frames only arrive on change). Don't even map the pixels if already quiet.
+        var seen = frameCounter
+        var quietSince = counter == nil ? min(Date(), lastFrameTime) : Date()
+        if Date().timeIntervalSince(quietSince) >= quiet { return done(true, changed) }
+        var reference = signature()
         while true {
             let now = Date()
             let left = quiet - now.timeIntervalSince(quietSince)
@@ -188,8 +197,19 @@ public final class FrameStore: @unchecked Sendable {
     public enum Format: String { case jpeg, png }
 
     public func encoded(format: Format = .jpeg, maxDimension: Int? = nil, quality: Double = 0.8) -> (data: Data, width: Int, height: Int)? {
-        guard let img = cgImage(maxDimension: maxDimension) else { return nil }
-        return FrameStore.encode(img, format: format, quality: quality).map { ($0, img.width, img.height) }
+        let (version, cached) = frameCondition.withLock { (counter, cachedEncoding) }
+        if let cached, cached.format == format, cached.maxDimension == maxDimension, cached.quality == quality {
+            return cached.image
+        }
+        // Never hold the decoder's lock during rendering or compression. A newer
+        // frame may have arrived (or the session ended) before we can cache this.
+        guard let img = cgImage(maxDimension: maxDimension),
+              let data = FrameStore.encode(img, format: format, quality: quality) else { return nil }
+        let image = (data, img.width, img.height)
+        frameCondition.withLock {
+            if version == counter && latest != nil { cachedEncoding = (format, maxDimension, quality, image) }
+        }
+        return image
     }
 
     public static func encode(_ img: CGImage, format: Format, quality: Double) -> Data? {

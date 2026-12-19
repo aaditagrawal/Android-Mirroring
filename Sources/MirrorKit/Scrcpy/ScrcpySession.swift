@@ -1,3 +1,4 @@
+import AgentProtocol
 import CoreVideo
 import Foundation
 
@@ -91,16 +92,14 @@ public final class ScrcpySession: @unchecked Sendable {
     public private(set) var activeTransport: MediaTransport = .adb
     private var relayPort: UInt16 = 0
     private var relayToken: [UInt8] = []
-    private var candidateHosts: [String] {
-        var hosts: [String] = []
-        // TCP serials ("host:port"); mDNS / USB serials have no directly usable host.
-        if let colon = serial.lastIndex(of: ":"), !serial.contains("._adb") {
-            let h = String(serial[..<colon])
-            if !h.isEmpty { hosts.append(h) }
-        }
-        for h in options.directHosts where !hosts.contains(h) { hosts.append(h) }
-        return hosts
+    private let candidateHosts: [String]
+
+    /// TCP serials are host:port; mDNS and USB serials have no directly usable host.
+    static func tcpHost(_ serial: String) -> String? {
+        guard let colon = serial.lastIndex(of: ":"), colon != serial.startIndex, !serial.contains("._adb") else { return nil }
+        return String(serial[..<colon])
     }
+
     /// The host that answered (direct transport).
     public private(set) var directHost: String?
 
@@ -145,6 +144,11 @@ public final class ScrcpySession: @unchecked Sendable {
         self.adb = adb
         self.serial = serial
         self.options = options
+        // Build the ordered host list once, not on every relay connection attempt.
+        var hosts = options.directHosts
+        if let host = Self.tcpHost(serial) { hosts.insert(host, at: 0) }
+        var seen = Set<String>()
+        candidateHosts = hosts.filter { seen.insert($0).inserted }
     }
 
     // MARK: Lifecycle
@@ -271,14 +275,10 @@ public final class ScrcpySession: @unchecked Sendable {
         let name = String(format: "%08x", scid)
         Thread.detachNewThread { [weak self] in
             Thread.current.name = "scrcpy-server-log"
-            var pending = ""
-            while let chunk = try? s.readSome() {
-                pending += String(decoding: chunk, as: UTF8.self)
-                while let nl = pending.firstIndex(of: "\n") {
-                    let line = String(pending[..<nl]).trimmingCharacters(in: .whitespaces)
-                    pending = String(pending[pending.index(after: nl)...])
-                    if !line.isEmpty { Log.info("[server \(name)] \(line)"); self?.onServerLog?(line) }
-                }
+            var reader = SocketLineReader()
+            while let bytes = reader.nextLine(from: s.fd) {
+                let line = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !line.isEmpty { Log.info("[server \(name)] \(line)"); self?.onServerLog?(line) }
             }
             if let self, !self.isStopped { Log.warn("[server \(name)] process output closed") }
         }
@@ -551,12 +551,7 @@ public final class ScrcpySession: @unchecked Sendable {
         defer { controlLock.unlock() }
         do {
             if controlTimed {
-                var framed: [UInt8] = []
-                framed.reserveCapacity(bytes.count + 10)
-                framed.appendBE(UInt16(bytes.count))
-                framed.appendBE(UInt64(DispatchTime.now().uptimeNanoseconds / 1000))
-                framed += bytes
-                try s.write(framed)
+                try s.write(ControlMessage.timed(bytes, microseconds: DispatchTime.now().uptimeNanoseconds / 1000))
             } else {
                 try s.write(bytes)
             }

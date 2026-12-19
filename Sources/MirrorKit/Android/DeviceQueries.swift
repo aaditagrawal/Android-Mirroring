@@ -23,12 +23,18 @@ public struct UINode: Sendable {
     public var label: String { !text.isEmpty ? text : desc }
     public var interactive: Bool { clickable || longClickable || scrollable || editable }
 
-    func matches(_ q: String) -> Int? {
-        let ql = q.lowercased()
-        let fields = [text, desc, resourceId, resourceId.split(separator: "/").last.map(String.init) ?? ""]
-        if fields.contains(where: { $0.lowercased() == ql }) { return 0 }       // exact
-        if fields.contains(where: { $0.lowercased().hasPrefix(ql) }) { return 1 }
-        if fields.contains(where: { $0.lowercased().contains(ql) }) { return 2 }
+    // Filtering only needs a substring. The full ID already includes its short name.
+    func contains(_ lowercasedQuery: String) -> Bool {
+        lowercasedQuery.isEmpty || text.lowercased().contains(lowercasedQuery)
+            || desc.lowercased().contains(lowercasedQuery) || resourceId.lowercased().contains(lowercasedQuery)
+    }
+
+    func matchScore(_ lowercasedQuery: String) -> Int? {
+        let id = resourceId.lowercased()
+        let fields = [text.lowercased(), desc.lowercased(), id, id.split(separator: "/").last.map(String.init) ?? ""]
+        if fields.contains(lowercasedQuery) { return 0 }
+        if fields.contains(where: { $0.hasPrefix(lowercasedQuery) }) { return 1 }
+        if fields.contains(where: { $0.contains(lowercasedQuery) }) { return 2 }
         return nil
     }
 }
@@ -217,8 +223,23 @@ public struct DeviceQueries {
         return (pkg, act, keyboard)
     }
 
+    private static let batteryCommand = "dumpsys battery | head -15"
+    private static let lockCommand = "dumpsys window | grep -E 'mDreamingLockscreen|isKeyguardShowing|mShowingLockscreen|keyguardShowing'"
+    private static let powerCommand = "dumpsys power | grep -E 'mWakefulness='"
+
+    /// These dumps have distinct field names, so device_info can request all three in one ADB stream.
+    func powerStatus() -> (battery: (level: Int, charging: Bool)?, locked: Bool, screenOn: Bool) {
+        let cmd = [Self.batteryCommand, Self.lockCommand, Self.powerCommand].joined(separator: "; ")
+        let out = (try? adb.shell(serial: serial, cmd, timeout: 6)) ?? ""
+        return (Self.parseBattery(out), Self.parseLocked(out), out.contains("mWakefulness=Awake"))
+    }
+
     public func battery() -> (level: Int, charging: Bool)? {
-        guard let out = try? adb.shell(serial: serial, "dumpsys battery | head -15", timeout: 6) else { return nil }
+        guard let out = try? adb.shell(serial: serial, Self.batteryCommand, timeout: 6) else { return nil }
+        return Self.parseBattery(out)
+    }
+
+    private static func parseBattery(_ out: String) -> (level: Int, charging: Bool)? {
         var level = -1, charging = false
         for line in out.split(separator: "\n") {
             let l = line.trimmingCharacters(in: .whitespaces)
@@ -237,13 +258,46 @@ public struct DeviceQueries {
     }
 
     public func isLocked() -> Bool {
-        let out = (try? adb.shell(serial: serial, "dumpsys window | grep -E 'mDreamingLockscreen|isKeyguardShowing|mShowingLockscreen|keyguardShowing'", timeout: 5)) ?? ""
+        let out = (try? adb.shell(serial: serial, Self.lockCommand, timeout: 5)) ?? ""
+        return Self.parseLocked(out)
+    }
+
+    private static func parseLocked(_ out: String) -> Bool {
         return out.contains("mDreamingLockscreen=true") || out.contains("mShowingLockscreen=true") || out.contains("isKeyguardShowing=true") || out.contains("keyguardShowing=true")
     }
 
     public func isScreenOn() -> Bool {
-        let out = (try? adb.shell(serial: serial, "dumpsys power | grep -E 'mWakefulness='", timeout: 5)) ?? ""
+        let out = (try? adb.shell(serial: serial, Self.powerCommand, timeout: 5)) ?? ""
         return out.contains("Awake")
+    }
+
+    /// Discover the port and both network paths with a single shell round trip.
+    func standbyEndpoints() -> [String] {
+        let cmd = """
+        port=$(getprop service.adb.tcp.port)
+        [ -n "$port" ] || port=$(getprop persist.adb.tcp.port)
+        if [ "$port" -gt 0 ] 2>/dev/null; then echo "$port"; ip -4 -o addr show 2>/dev/null; fi
+        """
+        guard let out = try? adb.shell(serial: serial, cmd, timeout: 5) else { return [] }
+        return Self.parseStandbyEndpoints(out)
+    }
+
+    static func parseStandbyEndpoints(_ out: String) -> [String] {
+        let lines = out.split(whereSeparator: \.isNewline)
+        guard let first = lines.first, let port = UInt16(first), port > 0 else { return [] }
+        var wifi: String?, vpn: String?
+        for line in lines.dropFirst() {
+            let parts = line.split(maxSplits: 4, whereSeparator: \.isWhitespace)
+            guard parts.count >= 4, parts[2] == "inet" else { continue }
+            let host = String(parts[3].prefix { $0 != "/" })
+            let kind = TransportKind.infer(serial: host, usb: nil)
+            if parts[1] == "wlan0" || parts[1].hasPrefix("wlan0@") {
+                if wifi == nil, kind == .lan || kind == .tailscale { wifi = host }
+            } else if vpn == nil, kind == .tailscale {
+                vpn = host
+            }
+        }
+        return [wifi, vpn].compactMap { $0 }.map { "\($0):\(port)" }
     }
 
     public func ipv4(interface: String) -> String? {

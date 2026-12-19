@@ -92,6 +92,12 @@ extension Tests {
         // Status bar clock change is ignored entirely.
         let clock = FrameStore.signature(of: nv12(738, 1600, luma: 20, rects: [(20, 10, 120, 40)]))!
         expect(FrameStore.maxDelta(base, clock) == 0)
+        // Landscape grid with uneven cell widths and padded rows. The first cell
+        // samples (0,5), (3,5), (0,8), (3,8); the last samples only (144,77).
+        let edges = FrameStore.signature(of: nv12(146, 80, luma: 20, rects: [(3, 8, 1, 1), (144, 77, 1, 1)]))!
+        expect(edges.first == 73 && edges.last == 235 && edges.filter { $0 != 20 }.count == 2)
+        let tiny = FrameStore.signature(of: nv12(64, 64, luma: 50))!
+        expect(tiny.filter { $0 == 50 }.count == 22 * 21)
         // A button highlight / new content is.
         let button = FrameStore.signature(of: nv12(738, 1600, luma: 20, rects: [(100, 700, 300, 90)]))!
         expect(FrameStore.significantlyDifferent(base, button))
@@ -106,6 +112,26 @@ extension Tests {
         let ms = Date().timeIntervalSince(t0) * 1000 / 50
         print(String(format: "  signature of 1080x2340: %.2f ms", ms))
         expect(ms < 5)
+    }
+
+    static func screenshots() {
+        let store = FrameStore()
+        store.update(nv12(128, 256, luma: 20, rects: [(7, 9, 35, 61)]))
+        let first = store.encoded(quality: 0.9)!
+        expect(first.width == 128 && first.height == 256 && first.data.starts(with: [0xFF, 0xD8]))
+        expect(store.encoded(quality: 0.9)?.data == first.data)
+        expect(store.encoded(quality: 0.2)?.data != first.data)
+        let png = store.encoded(format: .png, quality: 0.2)!
+        expect(png.data.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+        let small = store.encoded(format: .png, maxDimension: 128, quality: 0.2)!
+        expect(small.width == 64 && small.height == 128)
+        store.update(nv12(128, 256, luma: 180))
+        let changed = store.encoded(format: .png, maxDimension: 128, quality: 0.2)!
+        expect(changed.data != small.data)
+        let version = store.frameCounter
+        store.clear()
+        expect(store.frameCounter != version && !store.waitForFrame(after: version, timeout: 0))
+        expect(store.encoded(format: .png, maxDimension: 128, quality: 0.2) == nil)
     }
 
     static func settleTiming() {
@@ -268,6 +294,7 @@ if CommandLine.arguments.count >= 2, CommandLine.arguments[1] == "--ocr" {
 }
 
 let all: [(String, () -> Void)] = [("pacing", Tests.pacing), ("settle-signature", Tests.settleSignature), ("settle-timing", Tests.settleTiming), ("ocr", Tests.ocr),
+    ("screenshots", Tests.screenshots),
     ("touch", Tests.touchLayout), ("scroll", Tests.scrollLayout), ("keycode", Tests.keycodeLayout),
     ("utf8", Tests.utf8Truncation), ("nal", Tests.nalSplit), ("transport", Tests.transportKind), ("devices", Tests.devicesParsing)]
 let arguments = Array(CommandLine.arguments.dropFirst())

@@ -52,7 +52,7 @@ extension AgentServer {
             let all = p["all"] as? Bool ?? false
             var out: [[String: Any]] = []
             for n in nodes {
-                if let f = filter, n.matches(f) == nil { continue }
+                if let f = filter, !n.contains(f) { continue }
                 if !all && filter == nil && n.label.isEmpty && !n.interactive { continue }
                 if n.bounds.width <= 0 || n.bounds.height <= 0 { continue }
                 let devRect = CGRect(x: n.bounds.minX * sx, y: n.bounds.minY * sy, width: n.bounds.width * sx, height: n.bounds.height * sy)
@@ -104,24 +104,21 @@ extension AgentServer {
             }
 
             // 2. Accessibility tree (text, content description, resource id).
-            var treeError: Error?
-            if let nodes = try? cachedUITree() {
+            let nodes = source == "ui" ? try cachedUITree() : try? cachedUITree()
+            if let nodes {
+                let query = q.lowercased()
                 let matches = nodes.compactMap { n -> (Int, UINode)? in
-                    guard n.bounds.width > 0, let score = n.matches(q) else { return nil }
+                    guard n.bounds.width > 0, let score = n.matchScore(query) else { return nil }
                     return (score * 2 + (n.clickable ? 0 : 1), n)
-                }.sorted { $0.0 < $1.0 }.map(\.1)
+                }.sorted { $0.0 < $1.0 }
                 if idx < matches.count {
-                    let n = matches[idx]
+                    let n = matches[idx].1
                     let (sx, sy) = try uiScale()
                     let x = n.center.x * sx, y = n.center.y * sy
                     if long { c.longPress(x: x, y: y, ms: 600) } else { c.tap(x: x, y: y) }
                     let r = try fromDevice(CGRect(x: n.bounds.minX * sx, y: n.bounds.minY * sy, width: n.bounds.width * sx, height: n.bounds.height * sy), p)
                     return ["tapped": n.label.isEmpty ? n.resourceId : n.label, "center": [Int(r.midX), Int(r.midY)], "matches": matches.count, "source": "ui"]
                 }
-            } else if source == "ui" {
-                _ = try cachedUITree() // rethrow the real error
-            } else {
-                treeError = ADBError("accessibility tree unavailable")
             }
 
             // 3. Weaker OCR matches (query appears inside a longer line).
@@ -132,7 +129,7 @@ extension AgentServer {
                 let e = try textEntry(m.line.text, m.box, ocrScale, dev, p)
                 return ["tapped": m.line.text, "center": e["center"]!, "matches": ocrMatches.count, "source": "ocr"]
             }
-            throw ADBError("nothing matching '\(q)' on screen" + (treeError != nil ? " (OCR only; the accessibility tree is held by another automation tool)" : ""))
+            throw ADBError("nothing matching '\(q)' on screen" + (nodes == nil ? " (OCR only; the accessibility tree is held by another automation tool)" : ""))
 
         case "wait_for":
             let q = try requireString(p, "query")
@@ -140,18 +137,26 @@ extension AgentServer {
             let source = p["source"] as? String ?? "ocr"
             let deadline = Date().addingTimeInterval((num(p, "timeout_ms") ?? 10_000) / 1000)
             let t0 = Date()
+            let treeQuery = q.lowercased()
             var lastTree = Date.distantPast
             while Date() < deadline {
-                var found = false
-                if source != "ui" { found = !TextRecognizer.find(q, in: try recognizeText().texts).isEmpty }
+                let seen = c.frames.frameCounter
+                var found: Bool?
+                if source != "ui" { found = TextRecognizer.contains(q, in: try recognizeText().texts) }
                 // The tree also sees content descriptions; it is slow, so poll it at most once a second.
-                if !found, source != "ocr", Date().timeIntervalSince(lastTree) > 1 {
-                    lastTree = Date()
-                    found = ((try? cachedUITree()) ?? []).contains { $0.matches(q) != nil }
+                if found != true, source != "ocr" {
+                    // A skipped or failed tree lookup cannot confirm disappearance.
+                    found = nil
+                    if Date().timeIntervalSince(lastTree) > 1 {
+                        lastTree = Date()
+                        found = try? cachedUITree().contains { $0.contains(treeQuery) }
+                    }
                 }
-                if found != gone { return ["ok": true, "waited_ms": Int(Date().timeIntervalSince(t0) * 1000)] }
-                // Next check when the screen changes (or after 250 ms).
-                c.frames.waitForFrame(after: c.frames.frameCounter, timeout: 0.25)
+                if let found, found != gone { return ["ok": true, "waited_ms": Int(Date().timeIntervalSince(t0) * 1000)] }
+                // A new frame may already have arrived during OCR or the tree dump.
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 { break }
+                c.frames.waitForFrame(after: seen, timeout: min(0.25, remaining))
             }
             throw ADBError("timed out waiting for '\(q)'\(gone ? " to disappear" : "")")
 
@@ -215,8 +220,8 @@ extension AgentServer {
     /// OCR of the current frame, cached per frame. `scale` maps image pixels to device pixels.
     func recognizeText() throws -> (texts: [ScreenText], scale: CGFloat) {
         let frames = controller.frames
-        let counter = frames.frameCounter
         ocrLock.lock(); defer { ocrLock.unlock() }
+        let counter = frames.frameCounter
         if let c = ocrCache, c.counter == counter { return (c.texts, c.scale) }
         let dev = try deviceSize()
         // Native video resolution; Vision handles ~1-2k px images in ~100-200 ms.
@@ -234,14 +239,13 @@ extension AgentServer {
 
     /// uiautomator dumps take ~1-2 s; reuse the last one while the screen hasn't changed.
     func cachedUITree() throws -> [UINode] {
-        let frames = controller.frames
-        let counter = frames.frameCounter
-        cacheLock.lock()
-        if let t = treeCache, t.counter == counter { cacheLock.unlock(); return t.nodes }
-        cacheLock.unlock()
-        let nodes = try DeviceQueries(adb: controller.adb, serial: try requireSerial()).uiTree()
-        cacheLock.lock(); treeCache = (counter, nodes); cacheLock.unlock()
-        return nodes
+        let serial = try requireSerial()
+        let requestedFrame = controller.frames.frameCounter
+        return try treeCache.value(for: serial, isFresh: { tree, _ in tree.counter >= requestedFrame }) {
+            let counter = controller.frames.frameCounter
+            let nodes = try DeviceQueries(adb: controller.adb, serial: serial).uiTree()
+            return (counter, nodes)
+        }.nodes
     }
 
 }

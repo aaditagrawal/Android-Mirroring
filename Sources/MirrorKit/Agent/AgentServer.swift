@@ -24,14 +24,12 @@ public final class AgentServer: @unchecked Sendable {
     /// Size of the last screenshot handed to an agent; defines "screenshot space".
     var shotSize: CGSize?
     let shotLock = NSLock()
-    var appCache: (Date, [PhoneApp])?
 
-    // Shared request state. Helpers are internal to MirrorKit; the public API remains on this type.
-    var physicalSizeCache: [String: (Date, (Double, Double))] = [:]
-    let cacheLock = NSLock()
+    let appCache = DeviceQueryCache<[PhoneApp]>()
+    let physicalSizeCache = DeviceQueryCache<(Double, Double)>()
+    let treeCache = DeviceQueryCache<(counter: UInt64, nodes: [UINode])>()
     var ocrCache: (counter: UInt64, texts: [ScreenText], scale: CGFloat)?
     let ocrLock = NSLock()
-    var treeCache: (counter: UInt64, nodes: [UINode])?
 
     public init(controller: MirrorController, path: String = AgentAPI.socketPath) {
         self.controller = controller
@@ -93,20 +91,15 @@ public final class AgentServer: @unchecked Sendable {
 
     private func serve(_ fd: Int32) {
         defer { close(fd) }
-        var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
-        while true {
-            let n = read(fd, &chunk, chunk.count)
-            if n <= 0 { return }
-            buffer.append(contentsOf: chunk[0..<n])
-            while let nl = buffer.firstIndex(of: 0x0A) {
-                let line = buffer[buffer.startIndex..<nl]
-                buffer.removeSubrange(buffer.startIndex...nl)
-                guard !line.isEmpty else { continue }
-                let response = handleLine(Data(line))
-                var out = (try? JSONSerialization.data(withJSONObject: response)) ?? Data("{\"error\":\"encode\"}".utf8)
+        var reader = SocketLineReader()
+        while let line = reader.nextLine(from: fd) {
+            guard !line.isEmpty else { continue }
+            // Release screenshot and JSON temporaries before waiting for another request.
+            let ok = autoreleasepool {
+                let response = handleLine(line)
+                var out = (try? JSONSerialization.data(withJSONObject: response, options: .withoutEscapingSlashes)) ?? Data("{\"error\":\"encode\"}".utf8)
                 out.append(0x0A)
-                let ok = out.withUnsafeBytes { raw -> Bool in
+                return out.withUnsafeBytes { raw -> Bool in
                     var off = 0
                     while off < raw.count {
                         let w = write(fd, raw.baseAddress! + off, raw.count - off)
@@ -115,8 +108,8 @@ public final class AgentServer: @unchecked Sendable {
                     }
                     return true
                 }
-                if !ok { return }
             }
+            if !ok { return }
         }
     }
 
@@ -136,5 +129,26 @@ public final class AgentServer: @unchecked Sendable {
             return ["id": id, "error": "\(error)"]
         }
     }
+}
 
+/// One lock per kind of ADB query. Share a slow failure with callers already waiting
+/// for it, but let the next independent request retry immediately.
+final class DeviceQueryCache<Value> {
+    private let lock = NSLock()
+    private var last: (serial: String, finished: ContinuousClock.Instant, result: Result<Value, Error>)?
+
+    func value(for serial: String, isFresh: (Value, Duration) -> Bool, fetch: () throws -> Value) throws -> Value {
+        let requested = ContinuousClock.now
+        lock.lock(); defer { lock.unlock() }
+        if let last, last.serial == serial {
+            switch last.result {
+            case .success(let value) where isFresh(value, last.finished.duration(to: .now)): return value
+            case .failure(let error) where last.finished >= requested: throw error
+            default: break
+            }
+        }
+        let result = Result(catching: fetch)
+        last = (serial, .now, result)
+        return try result.get()
+    }
 }

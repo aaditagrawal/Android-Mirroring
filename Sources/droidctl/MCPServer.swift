@@ -8,12 +8,17 @@ final class MCPServer {
 
     func run() {
         while let line = readLine(strippingNewline: true) {
+            respond(to: line)
+        }
+    }
+
+    private func respond(to line: String) {
+        autoreleasepool {
             guard !line.isEmpty, let data = line.data(using: .utf8),
-                  let msg = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            let id = msg["id"]
+                  let msg = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = msg["id"] else { return } // Ignore notifications.
             let method = msg["method"] as? String ?? ""
             let params = msg["params"] as? [String: Any] ?? [:]
-            if id == nil { continue } // notification (e.g. notifications/initialized)
             let response: [String: Any]
             switch method {
             case "initialize":
@@ -41,13 +46,13 @@ final class MCPServer {
             case "tools/call":
                 response = result(id, callTool(params["name"] as? String ?? "", params["arguments"] as? [String: Any] ?? [:]))
             default:
-                response = ["jsonrpc": "2.0", "id": id!, "error": ["code": -32601, "message": "method not found: \(method)"]]
+                response = ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "method not found: \(method)"]]
             }
             send(response)
         }
     }
 
-    private func result(_ id: Any?, _ r: [String: Any]) -> [String: Any] { ["jsonrpc": "2.0", "id": id ?? NSNull(), "result": r] }
+    private func result(_ id: Any, _ r: [String: Any]) -> [String: Any] { ["jsonrpc": "2.0", "id": id, "result": r] }
 
     private func send(_ obj: [String: Any]) {
         guard var d = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else { return }

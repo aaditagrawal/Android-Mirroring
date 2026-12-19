@@ -59,10 +59,51 @@ public enum ControlMessage {
 
     /// Text is truncated at a UTF-8 boundary to the server's limit.
     public static func text(_ s: String) -> [UInt8] {
-        let bytes = utf8Truncated(s, max: injectTextMaxLength)
+        textPacket(utf8Truncated(s, max: injectTextMaxLength))
+    }
+
+    private static func textPacket(_ bytes: some Collection<UInt8>) -> [UInt8] {
         var b: [UInt8] = [T.injectText.rawValue]
+        b.reserveCapacity(5 + bytes.count)
         b.appendBE(UInt32(bytes.count)); b += bytes
         return b
+    }
+
+    /// Check the whole string before sending anything: unsupported input needs one clipboard paste.
+    static func injectASCII(_ text: String, send: ([UInt8]) -> Void) -> Bool {
+        var input = text
+        return input.withUTF8 { bytes in
+            guard bytes.allSatisfy({ (0x20...0x7F).contains($0) || $0 == 10 || $0 == 9 }) else { return false }
+            var rest = bytes[...]
+            while !rest.isEmpty {
+                let chunk = rest.prefix(250).prefix { $0 != 10 }
+                if !chunk.isEmpty { send(textPacket(chunk)) }
+                rest = rest.dropFirst(chunk.count)
+                if rest.first == 10 {
+                    send(keycode(.down, AKey.enter))
+                    send(keycode(.up, AKey.enter))
+                    rest.removeFirst()
+                }
+            }
+            return true
+        }
+    }
+
+    /// Relay.java strips each 16-bit length and timestamp before forwarding the byte stream.
+    /// A clipboard packet can exceed 64 KiB. Keep its fragments together in a single write.
+    static func timed(_ bytes: [UInt8], microseconds: UInt64) -> [UInt8] {
+        let limit = Int(UInt16.max)
+        var framed: [UInt8] = []
+        framed.reserveCapacity(bytes.count + 10 * ((bytes.count + limit - 1) / limit))
+        var rest = bytes[...]
+        while !rest.isEmpty {
+            let part = rest.prefix(limit)
+            framed.appendBE(UInt16(part.count))
+            framed.appendBE(microseconds)
+            framed += part
+            rest = rest.dropFirst(part.count)
+        }
+        return framed
     }
 
     public static func touch(_ action: MotionAction, pointer: UInt64, at p: DevicePoint, screen: (UInt16, UInt16),
@@ -117,13 +158,14 @@ public enum ControlMessage {
     }
 
     static func utf8Truncated(_ s: String, max: Int) -> [UInt8] {
-        var bytes = Array(s.utf8)
-        if bytes.count <= max { return bytes }
-        var end = max
-        // back off continuation bytes (10xxxxxx)
-        while end > 0 && (bytes[end] & 0xC0) == 0x80 { end -= 1 }
-        bytes.removeSubrange(end...)
-        return bytes
+        var text = s
+        return text.withUTF8 { bytes in
+            guard bytes.count > max else { return Array(bytes) }
+            var end = max
+            // Back off continuation bytes before copying the prefix.
+            while end > 0 && (bytes[end] & 0xC0) == 0x80 { end -= 1 }
+            return Array(bytes[..<end])
+        }
     }
 }
 

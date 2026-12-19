@@ -32,18 +32,35 @@ struct AgentTests {
     @Test func testSocketRoundTripPermissionsAndReconnect() throws {
         let path = "/tmp/am-test-\(UUID().uuidString).sock"
         let server = server(path: path)
+        let image = String(repeating: "ABC/", count: 100_000) + "\nend"
+        server.syntheticTest = { ["image": $0["text"] ?? ""] }
         try server.start()
         defer { server.stop() }
         let permissions = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber
         #expect(permissions?.intValue == 0o600)
         let client = AgentClient()
         try client.connect(path: path)
+        // Force multiple reads in both directions, then reuse the connection for small replies.
+        let reply = try client.call("debug_synthetic", ["text": image])
+        #expect(reply["image"] as? String == image)
         for _ in 0..<3 {
             #expect(try client.call("wait", ["ms": 0])["ok"] as? Bool == true)
         }
         try client.connect(path: path)
         #expect(try client.call("wait", ["ms": 0])["ok"] as? Bool == true)
         #expect(throws: (any Error).self) { try server.start() }
+    }
+
+    @Test func testLineBoundariesAcrossReads() throws {
+        let pipe = Pipe()
+        try pipe.fileHandleForWriting.write(contentsOf: Data("a\n\n📱\nb\npartial".utf8))
+        try pipe.fileHandleForWriting.close()
+        let fd = pipe.fileHandleForReading.fileDescriptor
+        var reader = SocketLineReader(capacity: 4)
+        for line in ["a", "", "📱", "b"] {
+            #expect(reader.nextLine(from: fd) == Data(line.utf8))
+        }
+        #expect(reader.nextLine(from: fd) == nil)
     }
 
     @Test func testSocketPathsRejectTruncationAndEmbeddedNUL() {
@@ -73,6 +90,30 @@ struct AgentTests {
         #expect(controller.state == .idle)
         #expect(!controller.hasVideo)
         #expect(controller.serial == nil)
+    }
+
+    @Test func testTreeFilterAndTapRankingUseTheSameFields() throws {
+        let xml = #"<hierarchy><node text="Manage account" content-desc="Edit details" resource-id="example:id/EditProfile"/></hierarchy>"#
+        let node = try #require(UIHierarchyParser.parse(Data(xml.utf8)).first)
+        for (query, score) in [("account", 2), ("edit details", 0), ("editprofile", 0), ("editp", 1), ("example:id/editprofile", 0)] {
+            #expect(node.contains(query))
+            #expect(node.matchScore(query) == score)
+        }
+        #expect(node.contains(""))
+        #expect(!node.contains("missing"))
+        #expect(node.matchScore("missing") == nil)
+    }
+
+    @Test func testUnavailableTreeDoesNotConfirmDisappearance() async {
+        let server = server(path: "/tmp/unused.sock")
+        do {
+            try await Task.detached {
+                _ = try server.handleObservation("wait_for", ["query": "Settings", "source": "ui", "gone": true, "timeout_ms": 20])
+            }.value
+            Issue.record("An unavailable tree cannot confirm that a label disappeared")
+        } catch {
+            #expect(String(describing: error).contains("timed out"))
+        }
     }
 
     @Test func testNegativeTextMatchIndexFailsBeforeAccessingPhone() {

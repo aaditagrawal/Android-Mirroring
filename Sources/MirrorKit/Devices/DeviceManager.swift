@@ -201,15 +201,8 @@ public final class DeviceManager: ObservableObject, @unchecked Sendable {
         var endpoints: [String] = []
         let kind = TransportKind.infer(serial: serial, usb: nil)
         if kind == .lan || kind == .tailscale { endpoints.append(serial) }
-        if !learnedEndpointsFor.contains(deviceId) {
-            learnedEndpointsFor.insert(deviceId)
-            let q = DeviceQueries(adb: adb, serial: serial)
-            let tcpPort = (adb.getprop(serial: serial, "service.adb.tcp.port") ?? adb.getprop(serial: serial, "persist.adb.tcp.port"))
-                .flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
-            if let port = tcpPort {
-                if let wlan = q.ipv4(interface: "wlan0") { endpoints.append("\(wlan):\(port)") }
-                if let ts = q.tailscaleIP() { endpoints.append("\(ts):\(port)") }
-            }
+        if learnedEndpointsFor.insert(deviceId).inserted {
+            endpoints += DeviceQueries(adb: adb, serial: serial).standbyEndpoints()
         }
         updateKnown(id: deviceId, name: name, model: model, endpoints: endpoints)
     }
@@ -217,14 +210,13 @@ public final class DeviceManager: ObservableObject, @unchecked Sendable {
     private func updateKnown(id: String, name: String, model: String, endpoints: [String]) {
         DispatchQueue.main.async {
             var k = self.known
+            var seen = Set<String>()
             if let i = k.firstIndex(where: { $0.id == id }) {
-                k[i].endpoints = k[i].endpoints.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                k[i].endpoints = (k[i].endpoints + endpoints).filter { seen.insert($0).inserted }
                 k[i].name = name
                 k[i].model = model
-                for ep in endpoints where !k[i].endpoints.contains(ep) { k[i].endpoints.append(ep) }
             } else {
-                var unique: [String] = []
-                for ep in endpoints where !unique.contains(ep) { unique.append(ep) }
+                let unique = endpoints.filter { seen.insert($0).inserted }
                 k.append(KnownDevice(id: id, name: name, model: model, endpoints: unique, lastConnected: nil))
             }
             if k != self.known {
